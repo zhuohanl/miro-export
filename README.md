@@ -4,11 +4,21 @@ Exports Miro frames as full-detail SVGs or JSON using a headless Puppeteer brows
 
 - [Authentication](#authentication)
 - [CLI](#cli)
+- [Running from source](#running-from-source)
 - [Programmatic usage](#programmatic-usage)
 
 ## Authentication
 
-If accessing a private board, a personal token is required. To get a token, log in to Miro using a regular web browser, and then copy the value of the "token" cookie from developer tools. This is the token that should be used. If the board can be accessed without an account using a public link, the token is optional.
+If accessing a private board, a personal token is required. To get a token:
+
+1. Log in to Miro in Chrome
+2. Open DevTools (F12) → **Application** → **Cookies** → `https://miro.com`
+3. Copy the value of the `token` cookie
+
+> [!NOTE]
+> The token is a session token that expires periodically. If you get an authentication error, repeat the steps above to get a fresh token.
+
+If the board can be accessed without an account using a public link, the token is optional.
 
 ## CLI
 
@@ -27,14 +37,18 @@ The CLI can be ran using [npx](https://docs.npmjs.com/cli/v8/commands/npx) with 
 
 ```
 Options:
-  -t, --token <token>                Miro token
-  -b, --board-id <boardId>           The board ID
+  -t, --token <token>                Miro token (from browser cookie)
+  -b, --board-id <boardId>           The board ID (from the board URL)
   -f, --frame-names <frameNames...>  The frame name(s), leave empty to export entire board
   -o, --output-file <filename>       A file to output the SVG to (stdout if not specified)
   -e, --export-format <format>       'svg' or 'json' (default: "svg")
   -l, --load-timeout <milliseconds>  Timeout for loading the board in milliseconds (default: 15000)
+  --user-data-dir <path>             Chrome user data directory to reuse an existing login session (close Chrome before using)
+  --executable-path <path>           Path to Chrome executable (use with --user-data-dir to decrypt cookies encrypted by that Chrome)
   -h, --help                         display help for command
 ```
+
+The board ID is the alphanumeric string in the board URL: `https://miro.com/app/board/<boardId>/`
 
 ### Examples
 
@@ -54,6 +68,36 @@ miro-export -t XYZ -b uMoVLkx8gIc= -f "Frame 2" "Frame 3" -o "{frameName}.svg"
 # export JSON representation of "Frame 2"
 miro-export -t XYZ -b uMoVLkx8gIc= -f "Frame 2" -e json
 ```
+
+## Running from source
+
+### Setup
+
+```sh
+git clone https://github.com/jolle/miro-export.git
+cd miro-export
+npm install
+npx puppeteer browsers install chrome
+npm run build
+```
+
+### Running
+
+```sh
+node ./build/cli.js -t <token> -b <boardId> -f "Frame 1" -e json
+```
+
+For example:
+
+```sh
+# export "Frame 1" as JSON to stdout
+node ./build/cli.js -t XYZ -b uMoVLkx8gIc= -f "Frame 1" -e json
+
+# export "Frame 1" as SVG to a file
+node ./build/cli.js -t XYZ -b uMoVLkx8gIc= -f "Frame 1" -o "Frame 1.svg"
+```
+
+After editing source files, rebuild with `npm run build` before running again.
 
 ### Capturing multiple frames at once
 

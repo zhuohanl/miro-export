@@ -18,6 +18,17 @@ interface InitialMiroBoardOptions {
    */
   puppeteerOptions?: LaunchOptions;
   /**
+   * Path to a Chrome user data directory. When provided, Puppeteer reuses
+   * the existing browser session (including Google SSO cookies) instead of
+   * starting a fresh profile. Close Chrome before using this option.
+   */
+  userDataDir?: string;
+  /**
+   * Path to the Chrome executable. Use together with userDataDir to ensure
+   * the same binary that encrypted the profile cookies is used to open them.
+   */
+  executablePath?: string;
+  /**
    * Timeout until it is determined that the Miro board could
    * not be loaded for some reason, in milliseconds. Default
    * is 15 seconds (15,000 milliseconds).
@@ -45,6 +56,10 @@ export class MiroBoard {
   private async initialize(options: InitialMiroBoardOptions) {
     const browser = await puppeteer.launch({
       headless: true,
+      ...(options.userDataDir ? { userDataDir: options.userDataDir } : {}),
+      ...(options.executablePath
+        ? { executablePath: options.executablePath }
+        : {}),
       ...(options.puppeteerOptions ?? {})
     });
     const page = await browser.newPage();
@@ -111,6 +126,23 @@ export class MiroBoard {
       return;
     }
 
+    // Block any navigation away from the board (e.g. login redirects triggered
+    // by Miro's client-side session check) so the SDK stays alive long enough
+    // to extract board data.
+    const boardPrefix = `https://miro.com/app/board/${options.boardId}`;
+    await page.setRequestInterception(true);
+    page.on("request", (request) => {
+      if (
+        request.isNavigationRequest() &&
+        request.frame() === page.mainFrame() &&
+        !request.url().startsWith(boardPrefix)
+      ) {
+        request.abort("aborted");
+      } else {
+        request.continue();
+      }
+    });
+
     this.context.resolve({ browser, page });
   }
 
@@ -170,7 +202,7 @@ export class MiroBoard {
           }, 150);
         }),
       mustHaveSdk,
-      3_000
+      15_000
     );
   }
 
@@ -178,48 +210,69 @@ export class MiroBoard {
     filter: F,
     additionalFilter?: AdditionalFilter<BoardObject>
   ): Promise<FilteredResultsByType<F["type"], BoardObject>> {
-    await this.checkAllWidgetsLoaded(true);
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await this.checkAllWidgetsLoaded(true);
 
-    return (await this.page).evaluate(
-      async (filter, additionalFilter) => {
-        // @ts-expect-error - https://github.com/evanw/esbuild/issues/2605#issuecomment-2050808084
-        window.__name = (func: unknown) => func;
+        return await (await this.page).evaluate(
+          async (filter, additionalFilter) => {
+            // @ts-expect-error - https://github.com/evanw/esbuild/issues/2605#issuecomment-2050808084
+            window.__name = (func: unknown) => func;
 
-        const objectFilterMatches = (
-          filter: AdditionalFilter<Record<string, unknown>>,
-          target: object
-        ) => {
-          for (const key in filter) {
-            if (!(key in target)) {
-              return false;
-            }
+            const objectFilterMatches = (
+              filter: AdditionalFilter<Record<string, unknown>>,
+              target: object
+            ) => {
+              for (const key in filter) {
+                if (!(key in target)) {
+                  return false;
+                }
 
-            const targetValue = target[key as keyof typeof target];
-            if (Array.isArray(filter[key])) {
-              if (!filter[key].includes(targetValue)) {
-                return false;
+                const targetValue = target[key as keyof typeof target];
+                if (Array.isArray(filter[key])) {
+                  if (!filter[key].includes(targetValue)) {
+                    return false;
+                  }
+                } else if (targetValue !== filter[key]) {
+                  return false;
+                }
               }
-            } else if (targetValue !== filter[key]) {
-              return false;
-            }
-          }
 
-          return true;
-        };
+              return true;
+            };
 
-        const objects = await window.miro.board.get(filter);
+            const objects = await window.miro.board.get(filter);
 
-        const filteredObjects = additionalFilter
-          ? objects.filter((object) =>
-              objectFilterMatches(additionalFilter, object)
-            )
-          : objects;
+            const filteredObjects = additionalFilter
+              ? objects.filter((object) =>
+                  objectFilterMatches(additionalFilter, object)
+                )
+              : objects;
 
-        return filteredObjects as FilteredResultsByType<F["type"], BoardObject>;
-      },
-      filter,
-      additionalFilter
-    );
+            return filteredObjects as FilteredResultsByType<
+              F["type"],
+              BoardObject
+            >;
+          },
+          filter,
+          additionalFilter
+        );
+      } catch (err) {
+        lastErr = err;
+        if (
+          attempt < 2 &&
+          err instanceof Error &&
+          err.message.includes("Execution context was destroyed")
+        ) {
+          // Miro navigated mid-operation (e.g. URL redirect after load); wait and retry
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr;
   }
 
   async getSvg(objectsIds?: string[]) {
